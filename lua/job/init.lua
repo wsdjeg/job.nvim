@@ -45,8 +45,13 @@ local _jobid = 0 ---@type integer
 
 local is_win = vim.fn.has('win32') == 1
 
----@param eof string
----@param data string
+---Split a raw stdout/stderr chunk into complete lines, keeping the trailing
+---partial line in {eof} so the next chunk continues it.
+---
+---@param eof string    -- pending partial line from the previous chunk
+---@param data string   -- raw chunk from the pipe
+---@return string eof   -- pending partial line for the next chunk
+---@return string[] std_data -- complete lines
 local function buffered_data(eof, data)
   data = data:gsub('\r\n', '\n')
   local std_data = vim.split(data, '\n')
@@ -61,12 +66,25 @@ local function buffered_data(eof, data)
     elseif std_data[1] == '' and eof == '' then
       std_data = {}
     elseif std_data[#std_data] ~= '' then
-      eof = std_data[#std_data]
+      -- No newline in this chunk: append to the pending partial line.
+      -- Overwriting would drop everything buffered so far (e.g. a single-line
+      -- JSON body larger than the pipe read chunk, ~64KB).
+      eof = eof .. std_data[#std_data]
       std_data = {}
     end
   end
+  -- A chunk boundary may split "\r\n" into a trailing "\r" here and the real
+  -- "\n" in the next chunk; drop the orphan carriage return.
+  eof = eof:gsub('\r$', '')
   return eof, std_data
 end
+
+-- Internal (exported for tests only, not part of the public API)
+---@param eof string
+---@param data string
+---@return string eof
+---@return string[] std_data
+M._buffered_data = buffered_data
 
 ---@param id integer
 ---@param handle uv.uv_process_t
@@ -660,3 +678,4 @@ end
 
 return M
 -- vim: set ts=4 sts=4 sw=4 et ai si sta:
+
