@@ -16,7 +16,7 @@ help:
 
 # Install all test dependencies (cross-platform, uses Lua)
 install-deps:
-	@nvim --headless -u test/minimal_init.lua -c "lua dofile('test/install_deps.lua')" -c "qa!"
+	@nvim --headless --clean -u test/minimal_init.lua -c "lua dofile('test/install_deps.lua')" -c "qa!"
 
 # Alias for individual dependency install (same cross-platform Lua script)
 install-luaunit: install-deps
@@ -28,7 +28,7 @@ install-luaunit: install-deps
 #   make test PATTERN=start  (shorthand for test/**/*start*_spec.lua)
 test: install-deps
 	@echo "Running tests with nvim --headless..."
-	@nvim --headless -u test/minimal_init.lua \
+	@nvim --headless --clean -u test/minimal_init.lua \
 		-c "lua _G.TEST_PATTERN = '$(PATTERN)'" \
 		-c "lua dofile('test/run.lua')" \
 		-c "qa!"
