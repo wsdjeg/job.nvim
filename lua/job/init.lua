@@ -36,9 +36,6 @@
 --- @field state JobObjState
 
 --- @class Job
---- Internal (exported for tests only, not part of the public API)
----
---- @field _buffered_data fun(eof: string, data: string): eof: string, std_data: string[]
 local M = {}
 
 local uv = vim.uv or vim.loop
@@ -61,22 +58,27 @@ local function buffered_data(eof, data)
     std_data[1] = eof .. std_data[1]
     eof = std_data[#std_data] == '' and '' or std_data[#std_data]
     table.remove(std_data, #std_data)
-  elseif #std_data == 1 and std_data[1] == '' and eof ~= '' then
-    std_data = { eof }
-    eof = ''
-  elseif #std_data == 1 and std_data[1] == '' and eof == '' then
-    std_data = {}
-  elseif #std_data == 1 and std_data[#std_data] ~= '' then
-    -- No newline in this chunk: append to the pending partial line.
-    -- Overwriting would drop everything buffered so far (e.g. a single-line
-    -- JSON body larger than the pipe read chunk, ~64KB).
-    eof, std_data = eof .. std_data[#std_data], {}
+  elseif #std_data == 1 then
+    if std_data[1] == '' and eof ~= '' then
+      std_data = { eof }
+      eof = ''
+    elseif std_data[1] == '' and eof == '' then
+      std_data = {}
+    elseif std_data[#std_data] ~= '' then
+      -- No newline in this chunk: append to the pending partial line.
+      -- Overwriting would drop everything buffered so far (e.g. a single-line
+      -- JSON body larger than the pipe read chunk, ~64KB).
+      eof, std_data = eof .. std_data[#std_data], {}
+    end
   end
   -- A chunk boundary may split "\r\n" into a trailing "\r" here and the real
   -- "\n" in the next chunk; drop the orphan carriage return.
   return (eof:gsub('\r$', '')), std_data
 end
 
+--- Internal (exported for tests only, not part of the public API)
+---
+--- @type fun(eof: string, data: string): eof: string, std_data: string[]
 M._buffered_data = buffered_data
 
 --- @param id integer
@@ -113,7 +115,7 @@ local function setup_env(env, clear_env) -- {{{
   end
 
   local renv = {} --- @type string[]
-  for k, v in pairs(vim.tbl_deep_extend('force', default_dev(), env or {})) do
+  for k, v in pairs(vim.tbl_extend('force', default_dev(), env or {})) do
     table.insert(renv, ('%s=%s'):format(k, tostring(v)))
   end
   return renv
@@ -608,11 +610,8 @@ function M.wait(id, timeout)
   timeout = (not timeout or timeout == -1) and 2 ^ 32 - 1 or timeout
 
   -- poll only
-  if timeout == 0 and job.state.exited and job.state.exit_code then
-    return job.state.exit_code
-  end
-  if timeout == 0 and not (job.state.exited and job.state.exit_code) then
-    return -1
+  if timeout == 0 then
+    return (job.state.exited and job.state.exit_code) or -1
   end
 
   -- • If {callback} returns `true` during the {time}: `true, nil`
