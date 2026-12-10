@@ -6,52 +6,51 @@
 -- License: GPLv3
 --=============================================================================
 
----@class JobObjState
----@field stdout uv.uv_pipe_t|nil
----@field stderr uv.uv_pipe_t|nil
----@field stdin uv.uv_pipe_t|nil
----@field pid string|integer
----@field stderr_eof string
----@field stdout_eof string
----@field exited boolean
----@field exit_code integer|nil
----@field exit_signal integer|nil
+--- @class JobObjState
+--- @field exit_code? integer
+--- @field exit_signal? integer
+--- @field exited boolean
+--- @field pid string|integer
+--- @field stderr? uv.uv_pipe_t
+--- @field stderr_eof string
+--- @field stdin? uv.uv_pipe_t
+--- @field stdout? uv.uv_pipe_t
+--- @field stdout_eof string
 
 --- @class JobOpts
---- @field on_stderr? function
---- @field on_exit? fun(id: integer, code: integer, signin: integer)
---- @field on_stdout? function
+--- @field clear_env? boolean
 --- @field cwd? string
 --- @field detached? boolean
---- @field clear_env? boolean
---- @field env? table<string, string|number>
 --- @field encoding? string
+--- @field env? table<string, string|number>
+--- @field on_exit? fun(id: integer, code: integer, signin: integer)
+--- @field on_stderr? function
+--- @field on_stdout? function
 --- @field raw? boolean
 --- @field timeout? integer
 
----@class JobObj
----@field id integer
----@field handle uv.uv_process_t
----@field opt JobOpts
----@field state JobObjState
+--- @class JobObj
+--- @field handle uv.uv_process_t
+--- @field id integer
+--- @field opt JobOpts
+--- @field state JobObjState
 
----@class Job
+--- @class Job
 local M = {}
 
 local uv = vim.uv or vim.loop
 
-local _jobs = {} ---@type table<string, JobObj>
-local _jobid = 0 ---@type integer
+local _jobs, _jobid = {}, 0 --- @type table<string, JobObj>, integer
 
 local is_win = vim.fn.has('win32') == 1
 
----Split a raw stdout/stderr chunk into complete lines, keeping the trailing
----partial line in {eof} so the next chunk continues it.
+--- Split a raw stdout/stderr chunk into complete lines, keeping the trailing
+--- partial line in {eof} so the next chunk continues it.
 ---
----@param eof string    -- pending partial line from the previous chunk
----@param data string   -- raw chunk from the pipe
----@return string eof   -- pending partial line for the next chunk
----@return string[] std_data -- complete lines
+--- @param eof string    -- pending partial line from the previous chunk
+--- @param data string   -- raw chunk from the pipe
+--- @return string eof   -- pending partial line for the next chunk
+--- @return string[] std_data -- complete lines
 local function buffered_data(eof, data)
   data = data:gsub('\r\n', '\n')
   local std_data = vim.split(data, '\n')
@@ -69,30 +68,26 @@ local function buffered_data(eof, data)
       -- No newline in this chunk: append to the pending partial line.
       -- Overwriting would drop everything buffered so far (e.g. a single-line
       -- JSON body larger than the pipe read chunk, ~64KB).
-      eof = eof .. std_data[#std_data]
-      std_data = {}
+      eof, std_data = eof .. std_data[#std_data], {}
     end
   end
   -- A chunk boundary may split "\r\n" into a trailing "\r" here and the real
   -- "\n" in the next chunk; drop the orphan carriage return.
-  eof = eof:gsub('\r$', '')
-  return eof, std_data
+  return (eof:gsub('\r$', '')), std_data
 end
 
--- Internal (exported for tests only, not part of the public API)
----@param eof string
----@param data string
----@return string eof
----@return string[] std_data
+--- Internal (exported for tests only, not part of the public API)
+---
+--- @type fun(eof: string, data: string): eof: string, std_data: string[]
 M._buffered_data = buffered_data
 
----@param id integer
----@param handle uv.uv_process_t
----@param opt JobOpts
----@param state JobObjState
----@return JobObj obj
+--- @param id integer
+--- @param handle uv.uv_process_t
+--- @param opt JobOpts
+--- @param state JobObjState
+--- @return JobObj obj
 local function new_job_obj(id, handle, opt, state)
-  return { ---@type JobObj
+  return { --- @type JobObj
     id = id,
     handle = handle,
     opt = opt,
@@ -100,7 +95,7 @@ local function new_job_obj(id, handle, opt, state)
   }
 end
 
----@return table<string, string> env
+--- @return table<string, string> env
 local function default_dev() -- {{{
   local env = vim.fn.environ() --[[@as table<string, string>]]
   env.NVIM = vim.v.servername
@@ -111,21 +106,18 @@ local function default_dev() -- {{{
 end
 -- }}}
 
----@param env table<string, string|number>
----@param clear_env boolean
----@return string[]|table<string, string|number> renv
+--- @param env table<string, string|number>
+--- @param clear_env boolean
+--- @return string[]|table<string, string|number> renv
 local function setup_env(env, clear_env) -- {{{
   if clear_env then
     return env
   end
 
-  env = vim.tbl_extend('force', default_dev(), env or {}) ---@type table<string,string|number>
-
   local renv = {} --- @type string[]
-  for k, v in pairs(env) do
+  for k, v in pairs(vim.tbl_extend('force', default_dev(), env or {})) do
     table.insert(renv, ('%s=%s'):format(k, tostring(v)))
   end
-
   return renv
 end
 -- }}}
@@ -152,12 +144,15 @@ function M.start(cmd, opts)
     return 0
   end
   opts = opts or {}
-  local command = ''
-  local argv = {}
+  if type(cmd) == 'string' and cmd == '' then
+    return 0
+  end
+
+  local command, argv = '', {} --- @type string, string[]
+  if type(cmd) == 'table' and #cmd == 0 then
+    return 0
+  end
   if type(cmd) == 'string' then
-    if cmd == '' then
-      return 0
-    end
     local shell = vim.fn.split(vim.o.shell)
     local shellcmdflag = vim.fn.split(vim.o.shellcmdflag)
     -- :call jobstart(split(&shell) + split(&shellcmdflag) + ['{cmd}'])
@@ -168,9 +163,6 @@ function M.start(cmd, opts)
     end
     table.insert(argv, cmd)
   else
-    if #cmd == 0 then
-      return 0
-    end
     for _, v in ipairs(cmd) do
       if type(v) ~= 'string' then
         return 0
@@ -196,14 +188,14 @@ function M.start(cmd, opts)
   local stdout = uv.new_pipe()
   local stderr = uv.new_pipe()
 
-  ---@diagnostic disable-next-line:missing-fields
-  local opt = { ---@type uv.spawn.options
-    stdio = { stdin, stdout, stderr },
+  --- @diagnostic disable-next-line:missing-fields
+  local opt = { --- @type uv.spawn.options
     args = argv,
-    cwd = opts.cwd or nil,
-    hide = true,
-    detached = opts.detached or nil,
+    cwd = opts.cwd,
+    detached = opts.detached,
     env = setup_env(opts.env, opts.clear_env),
+    hide = true,
+    stdio = { stdin, stdout, stderr },
   }
   _jobid = _jobid + 1
   local current_id = _jobid
@@ -212,8 +204,8 @@ function M.start(cmd, opts)
   -- #30846: Do not close stdout/stderr here, as they may still have data to
   -- read. They will be closed in uv.read_start on EOF.
   if opts.on_exit and vim.is_callable(opts.on_exit) then
-    ---@param code integer
-    ---@param signin integer
+    --- @param code integer
+    --- @param signin integer
     exit_cb = function(code, signin)
       if stdin and not stdin:is_closing() then
         stdin:close()
@@ -234,8 +226,8 @@ function M.start(cmd, opts)
       end)
     end
   else
-    ---@param code integer
-    ---@param signin integer
+    --- @param code integer
+    --- @param signin integer
     exit_cb = function(code, signin)
       if stdin and not stdin:is_closing() then
         stdin:close()
@@ -270,15 +262,13 @@ function M.start(cmd, opts)
   end
 
   _jobs['jobid_' .. _jobid] = new_job_obj(_jobid, handle, opts, {
-    stdout = stdout,
-    stderr = stderr,
-    stdin = stdin,
-    pid = pid,
-    stderr_eof = '',
-    stdout_eof = '',
     exited = false,
-    exit_code = nil,
-    exit_signal = nil,
+    pid = pid,
+    stderr = stderr,
+    stderr_eof = '',
+    stdin = stdin,
+    stdout = stdout,
+    stdout_eof = '',
   })
   -- logger.debug(vim.inspect(_jobs['jobid_' .. _jobid]))
   if opts.on_stdout and vim.is_callable(opts.on_stdout) then
@@ -389,11 +379,9 @@ function M.start(cmd, opts)
     end
   else
     uv.read_start(stdout, function(_, data)
-      if data or not stdout or stdout:is_closing() then
-        return
+      if not data and stdout and not stdout:is_closing() then
+        stdout:close()
       end
-
-      stdout:close()
     end)
   end
 
@@ -414,11 +402,9 @@ function M.start(cmd, opts)
               opts.on_stderr(current_id, { data }, 'stderr')
             end
           end)
-        else
+        elseif stderr and not stderr:is_closing() then
           -- EOF
-          if stderr and not stderr:is_closing() then
-            stderr:close()
-          end
+          stderr:close()
         end
       end)
     else
@@ -505,11 +491,9 @@ function M.start(cmd, opts)
     end
   else
     uv.read_start(stderr, function(_, data)
-      if data or not stderr or stderr:is_closing() then
-        return
+      if not data and stderr and not stderr:is_closing() then
+        stderr:close()
       end
-
-      stderr:close()
     end)
   end
 
@@ -535,16 +519,12 @@ end
 --- NOTE: If job {id} does not exist or has no stdin stream, an error is raised.
 ---
 --- @param id integer
---- @param data string[]|string|nil
+--- @param data? string[]|string
 function M.send(id, data) -- {{{
-  if not _jobs['jobid_' .. id] then
-    error('Unable to find job: ' .. id)
-  end
+  assert(_jobs['jobid_' .. id] ~= nil, 'Unable to find job: ' .. id)
 
   local stdin = _jobs['jobid_' .. id].state.stdin
-  if not stdin then
-    error('no stdin stream for jobid:' .. id)
-  end
+  assert(stdin ~= nil, 'no stdin stream for jobid:' .. id)
 
   if not (data and vim.list_contains({ 'table', 'string' }, type(data))) then
     stdin:write('', function()
@@ -552,18 +532,15 @@ function M.send(id, data) -- {{{
         stdin:close()
       end)
     end)
-    return
-  end
-  if type(data) == 'table' then
+  elseif type(data) == 'table' then
     for _, v in ipairs(data) do
       stdin:write(v)
       stdin:write('\n')
     end
-    return
+  else
+    stdin:write(data)
+    stdin:write('\n')
   end
-
-  stdin:write(data)
-  stdin:write('\n')
 end
 
 --- Closes channel {t} of job {id}.
@@ -575,12 +552,11 @@ end
 --- @param id integer
 --- @param t 'stdin'|'stdout'|'stderr'
 function M.chanclose(id, t)
-  if not _jobs['jobid_' .. id] then
-    error('Unable to find job: ' .. id)
-  end
-  if not vim.list_contains({ 'stdout', 'stderr', 'stdin' }, t) then
-    error('type can only be: stdout, stdin or stderr')
-  end
+  assert(_jobs['jobid_' .. id] ~= nil, 'Unable to find job: ' .. id)
+  assert(
+    vim.list_contains({ 'stdout', 'stderr', 'stdin' }, t),
+    'type can only be: stdout, stdin or stderr'
+  )
 
   local stream = _jobs['jobid_' .. id].state[t] --[[@as uv.uv_pipe_t|nil]]
   if stream and not stream:is_closing() then
@@ -597,13 +573,8 @@ end
 --- @param id integer
 --- @param signal integer
 function M.stop(id, signal)
-  if not (id and _jobs['jobid_' .. id]) then
-    return
-  end
-
-  local handle = _jobs['jobid_' .. id].handle
-  if handle then
-    handle:kill(signal)
+  if id and _jobs['jobid_' .. id] and _jobs['jobid_' .. id].handle then
+    _jobs['jobid_' .. id].handle:kill(signal)
   end
 end
 
@@ -636,16 +607,11 @@ function M.wait(id, timeout)
     return -3 -- invalid job-id
   end
 
-  if not timeout or timeout == -1 then
-    timeout = 2 ^ 32 - 1
-  end
+  timeout = (not timeout or timeout == -1) and 2 ^ 32 - 1 or timeout
 
   -- poll only
   if timeout == 0 then
-    if job.state.exited and job.state.exit_code then
-      return job.state.exit_code
-    end
-    return -1
+    return (job.state.exited and job.state.exit_code) or -1
   end
 
   -- • If {callback} returns `true` during the {time}: `true, nil`
@@ -667,15 +633,13 @@ function M.wait(id, timeout)
   return -1
 end
 
----@param id integer
----@return string|integer|nil pid
+--- @param id integer
+--- @return string|integer|nil pid
 function M.pid(id)
-  local job = _jobs['jobid_' .. id]
-  if job then
-    return job.state.pid
+  if _jobs['jobid_' .. id] then
+    return _jobs['jobid_' .. id].state.pid
   end
 end
 
 return M
--- vim: set ts=4 sts=4 sw=4 et ai si sta:
-
+-- vim: set ts=2 sts=2 sw=2 et ai si sta:
