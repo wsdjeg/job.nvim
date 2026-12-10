@@ -68,7 +68,7 @@ job.nvim works with all major Neovim plugin managers.
 Neovim 0.10+ is recommended for best compatibility.
 
 <details>
-<summary><b>Using <a href="https://github.com/wsdjeg/nvim-plug">nvim-plug</a></b>
+<summary><b>Using <a href="https://github.com/wsdjeg/nvim-plug">nvim-plug</a></b></summary>
 
 ```lua
 require('plug').add({
@@ -101,7 +101,6 @@ require('pckr').add({
 
 </details>
 <details>
-
 <summary><b>Using <a href="https://luarocks.org">LuaRocks</a></b></summary>
 
 ```sh
