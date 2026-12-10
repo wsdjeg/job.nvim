@@ -67,40 +67,47 @@ or build async pipelines, `job.nvim` offers a composable approach with minimal o
 job.nvim works with all major Neovim plugin managers.
 Neovim 0.10+ is recommended for best compatibility.
 
-- **Using [nvim-plug](https://github.com/wsdjeg/nvim-plug)**
+<details>
+<summary><b>Using <a href="https://github.com/wsdjeg/nvim-plug">nvim-plug</a></b></summary>
 
-  ```lua
-  require('plug').add({
-    {
-      'wsdjeg/job.nvim',
-    },
-  })
-  ```
+```lua
+require('plug').add({
+  { 'wsdjeg/job.nvim' },
+})
+```
 
-- **Using [lazy.nvim](https://github.com/folke/lazy.nvim)**
+</details>
+<details>
+<summary><b>Using <a href="https://github.com/folke/lazy.nvim">lazy.nvim</a></b></summary>
 
-  ```lua
-  {
-    "wsdjeg/job.nvim",
-    config = function()
-      -- No configuration needed
-    end,
-  }
-  ```
+```lua
+{
+  "wsdjeg/job.nvim",
+  config = function()
+    -- No configuration needed
+  end,
+}
+```
 
-- **Using [packer.nvim](https://github.com/wbthomason/packer.nvim)**
+</details>
+<details>
+<summary><b>Using <a href="https://github.com/lewis6991/pckr.nvim">pckr.nvim</a></b></summary>
 
-  ```lua
-  use({
-    'wsdjeg/job.nvim',
-  })
-  ```
+```lua
+require('pckr').add({
+  'wsdjeg/job.nvim',
+})
+```
 
-- **Using [luarocks](https://luarocks.org/)**
+</details>
+<details>
+<summary><b>Using <a href="https://luarocks.org">LuaRocks</a></b></summary>
 
-  ```
-  luarocks install job.nvim
-  ```
+```sh
+luarocks install job.nvim
+```
+
+</details>
 
 ## 🔧 Configuration
 
@@ -117,26 +124,26 @@ Basic example:
 ```lua
 local job = require('job')
 local function on_exit(id, code, signal)
-    print('job ' .. id .. ' exit code:' .. code .. ' signal:' .. signal)
+  print('job ' .. id .. ' exit code:' .. code .. ' signal:' .. signal)
 end
 
 local cmd = { 'echo', 'hello world' }
 local jobid1 = job.start(cmd, {
-    on_stdout = function(id, data)
-        vim.print(data)
-    end,
-    on_exit = on_exit,
+  on_stdout = function(id, data)
+    vim.print(data)
+  end,
+  on_exit = on_exit,
 })
 
 vim.print(string.format('jobid is %s', jobid1))
 
 local jobid = job.start({ 'cat' }, {
-    on_stdout = function(id, data)
-        vim.print(data)
-    end,
-    on_exit = function(id, code, signal)
-        print('job ' .. id .. ' exit code:' .. code .. ' signal:' .. signal)
-    end,
+  on_stdout = function(id, data)
+    vim.print(data)
+  end,
+  on_exit = function(id, code, signal)
+    print('job ' .. id .. ' exit code:' .. code .. ' signal:' .. signal)
+  end,
 })
 
 job.send(jobid, { 'hello' })
@@ -161,14 +168,16 @@ You can get the process ID (PID) of a running job for external process managemen
 ```lua
 local job = require('job')
 local jobid = job.start({ 'python', 'server.py' }, {
-    on_stdout = function(id, data) vim.print(data) end,
+  on_stdout = function(id, data)
+    vim.print(data)
+  end,
 })
 
 -- Get the process ID
 local pid = job.pid(jobid)
 if pid then
-    print('Server running with PID:', pid)
-    -- You can now use this PID with external tools or save it for later
+  print('Server running with PID:', pid)
+  -- You can now use this PID with external tools or save it for later
 end
 ```
 
@@ -176,7 +185,9 @@ end
 
 ```lua
 local jobid = job.start('echo "hello from shell"', {
-    on_stdout = function(id, data) vim.print(data) end,
+  on_stdout = function(id, data)
+    vim.print(data)
+  end,
 })
 ```
 
@@ -193,7 +204,7 @@ Example:
 ```lua
 local id = job.start({ '' }, {})
 if id <= 0 then
-    vim.print('Failed to start job, error code:', id)
+  vim.print('Failed to start job, error code:', id)
 end
 ```
 
@@ -241,9 +252,9 @@ local job = require('job')
 local jobid = job.start({ 'sleep', '10' }, {})
 local pid = job.pid(jobid)
 if pid then
-    print('Job PID:', pid)
-    -- You can use the PID with external tools, for example:
-    -- vim.fn.system('kill -9 ' .. pid)  -- force kill the process
+  print('Job PID:', pid)
+  -- You can use the PID with external tools, for example:
+  -- vim.fn.system('kill -9 ' .. pid)  -- force kill the process
 end
 ```
 
@@ -268,8 +279,10 @@ Example:
 
 ```lua
 job.start({ 'iconv', '-f', 'gbk', 'file.txt' }, {
-    encoding = 'gbk',
-    on_stdout = function(id, data) vim.print(data) end,
+  encoding = 'gbk',
+  on_stdout = function(id, data)
+    vim.print(data)
+  end,
 })
 ```
 
@@ -295,8 +308,10 @@ Table of environment variables to set for the job. Values can be strings or numb
 
 ```lua
 job.start({ 'printenv', 'MY_VAR' }, {
-    env = { MY_VAR = 'hello' },
-    on_stdout = function(id, data) vim.print(data) end,
+  env = { MY_VAR = 'hello' },
+  on_stdout = function(id, data)
+    vim.print(data)
+  end,
 })
 ```
 
@@ -307,11 +322,11 @@ Timeout in milliseconds after which the job will be automatically terminated wit
 ```lua
 -- Kill the job if it runs longer than 5 seconds
 job.start({ 'sleep', '10' }, {
-    timeout = 5000,
-    on_exit = function(id, code, signal)
-        -- code: 143 (128 + 15) means killed by SIGTERM
-        print('job ' .. id .. ' exited with code ' .. code)
-    end,
+  timeout = 5000,
+  on_exit = function(id, code, signal)
+    -- code: 143 (128 + 15) means killed by SIGTERM
+    print('job ' .. id .. ' exited with code ' .. code)
+  end,
 })
 ```
 
