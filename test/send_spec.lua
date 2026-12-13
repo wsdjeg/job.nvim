@@ -97,6 +97,21 @@ function TestJobSendPayload:test_many_lines_are_all_delivered()
   lu.assertEquals(got, { table.concat(expected) .. '|done' })
 end
 
+function TestJobSendPayload:test_payload_larger_than_pipe_buffer_is_flushed()
+  -- Regression: chanclose(id, 'stdin') used to close() the pipe and drop the
+  -- writes libuv had not flushed yet, truncating payloads above the pipe
+  -- buffer (~64KB). shutdown() must flush everything before EOF.
+  local id, got = start_reader()
+  local sent, expected = {}, {}
+  for i = 1, 500 do
+    sent[i] = string.rep(tostring(i % 10), 200) .. '-' .. i
+    expected[i] = '[' .. sent[i] .. ']'
+  end
+  job.send(id, sent)
+  finish(id, got, 30000)
+  lu.assertEquals(got, { table.concat(expected) .. '|done' })
+end
+
 function TestJobSendPayload:test_empty_table_writes_nothing_and_keeps_stdin_open()
   local id, got = start_reader()
   job.send(id, {})

@@ -14,6 +14,7 @@
 --- @field stderr? uv.uv_pipe_t
 --- @field stderr_eof string
 --- @field stdin? uv.uv_pipe_t
+--- @field stdin_closing? boolean  -- stdin shutdown in progress (flushing writes)
 --- @field stdout? uv.uv_pipe_t
 --- @field stdout_eof string
 
@@ -80,6 +81,52 @@ end
 ---
 --- @type fun(eof: string, data: string): eof: string, std_data: string[]
 M._buffered_data = buffered_data
+
+--- Gracefully end the outgoing side of the stdin pipe.
+---
+--- `uv_shutdown()` waits for every queued write to complete before the stream
+--- is torn down, whereas `close()` drops whatever libuv still had buffered.
+--- Using close() here truncates any payload that `send()` has not flushed yet
+--- (e.g. a few hundred lines written in one burst), so always shutdown first.
+---
+--- @param state JobObjState
+--- @return nil
+local function shutdown_stdin(state)
+  local stdin = state.stdin
+  if not stdin or stdin:is_closing() or state.stdin_closing then
+    return
+  end
+  state.stdin_closing = true
+
+  local closed = false
+  --- @param err? string
+  local function finish(err)
+    closed = true
+    state.stdin_closing = false
+    -- `err` (EPIPE/EOF, peer already gone) is harmless: the channel is dead
+    -- either way, and the exit callback reports the real outcome.
+    if not stdin:is_closing() then
+      stdin:close()
+    end
+  end
+
+  local ok = pcall(function()
+    stdin:shutdown(finish)
+  end)
+  if not ok and not closed then
+    -- Shutdown is not supported on this handle (already half-closed); just
+    -- close it and stop accepting further writes.
+    state.stdin_closing = false
+    if not stdin:is_closing() then
+      stdin:close()
+    end
+  end
+end
+
+--- Internal (exported for tests only, not part of the public API)
+---
+--- @type fun(state: JobObjState): nil
+M._shutdown_stdin = shutdown_stdin
 
 --- @param id integer
 --- @param handle uv.uv_process_t
@@ -267,6 +314,7 @@ function M.start(cmd, opts)
     stderr = stderr,
     stderr_eof = '',
     stdin = stdin,
+    stdin_closing = false,
     stdout = stdout,
     stdout_eof = '',
   })
@@ -511,41 +559,76 @@ function M.start(cmd, opts)
   return current_id
 end
 
+--- Writes {payload} to the stdin of {job} in a single libuv write request.
+---
+--- A single request keeps the ordering trivial and avoids one syscall-queue
+--- entry per line; the data is flushed by shutdown_stdin() on EOF.
+---
+--- @param job JobObj
+--- @param payload string
+--- @return nil
+local function write_stdin(job, payload)
+  local stdin = job.state.stdin
+  if not stdin or stdin:is_closing() or job.state.stdin_closing then
+    return
+  end
+  -- The callback is required so a failed write (EPIPE, child already gone)
+  -- does not surface as an unhandled error.
+  stdin:write(payload, function() end)
+end
+
 --- Sends {data} to stdin of job {id}.
 --- {id} is the Job ID returned by Job.start().
---- {data} may be a string or a table of strings. If {data} is nil or empty,
---- stdin will be closed.
+--- {data} may be a string or a table of strings; every element is written as
+--- its own line (a trailing newline is appended when missing). If {data} is
+--- nil, or not a string/table, stdin is closed.
+---
+--- Lines are queued asynchronously; call `chanclose(id, 'stdin')` (or send
+--- nil) to flush them and signal EOF. Sending after stdin was closed is a
+--- no-op, mirroring `vim.fn.chansend()`.
 ---
 --- NOTE: If job {id} does not exist or has no stdin stream, an error is raised.
 ---
 --- @param id integer
 --- @param data? string[]|string
-function M.send(id, data) -- {{{
-  assert(_jobs['jobid_' .. id] ~= nil, 'Unable to find job: ' .. id)
+function M.send(id, data)
+  local job = _jobs['jobid_' .. id]
+  assert(job ~= nil, 'Unable to find job: ' .. id)
 
-  local stdin = _jobs['jobid_' .. id].state.stdin
+  local stdin = job.state.stdin
   assert(stdin ~= nil, 'no stdin stream for jobid:' .. id)
 
   if not (data and vim.list_contains({ 'table', 'string' }, type(data))) then
-    stdin:write('', function()
-      stdin:shutdown(function()
-        stdin:close()
-      end)
-    end)
-  elseif type(data) == 'table' then
-    for _, v in ipairs(data) do
-      stdin:write(v)
-      stdin:write('\n')
-    end
-  else
-    stdin:write(data)
-    stdin:write('\n')
+    -- nil (or an unsupported payload type) ends the input, as in jobstart().
+    shutdown_stdin(job.state)
+    return
   end
+
+  local payload --- @type string
+  if type(data) == 'table' then
+    -- An empty table writes nothing and keeps stdin open.
+    if #data == 0 then
+      return
+    end
+    local lines = {} --- @type string[]
+    for _, v in ipairs(data) do
+      lines[#lines + 1] = (v == nil and '' or tostring(v)) .. '\n'
+    end
+    payload = table.concat(lines)
+  else
+    payload = data .. '\n'
+  end
+
+  write_stdin(job, payload)
 end
 
 --- Closes channel {t} of job {id}.
 --- {id} is the Job ID returned by Job.start().
 --- {t} can be 'stdin', 'stdout', or 'stderr'.
+---
+--- Closing 'stdin' shuts down the write side gracefully: pending sends are
+--- flushed first and the child then sees EOF. Closing 'stdout'/'stderr'
+--- simply stops reading that channel.
 ---
 --- NOTE: If job {id} does not exist or {t} is invalid, an error is raised.
 ---
@@ -558,7 +641,17 @@ function M.chanclose(id, t)
     'type can only be: stdout, stdin or stderr'
   )
 
-  local stream = _jobs['jobid_' .. id].state[t] --[[@as uv.uv_pipe_t|nil]]
+  local job = _jobs['jobid_' .. id]
+
+  if t == 'stdin' then
+    -- Safe to call repeatedly: shutdown_stdin() bails out when the pipe is
+    -- already closing. Using close() directly here would drop data still queued
+    -- by send() and truncate large payloads.
+    shutdown_stdin(job.state)
+    return
+  end
+
+  local stream = job.state[t] --[[@as uv.uv_pipe_t|nil]]
   if stream and not stream:is_closing() then
     stream:close()
   end
@@ -643,3 +736,4 @@ end
 
 return M
 -- vim: set ts=2 sts=2 sw=2 et ai si sta:
+
