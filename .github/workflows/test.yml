@@ -18,18 +18,75 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         nvim-version: ['stable', 'nightly']
-    
+
     runs-on: ${{ matrix.os }}
-    
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      
-      - name: Install Neovim
-        uses: rhysd/action-setup-vim@v1
-        with:
-          neovim: true
-          version: ${{ matrix.nvim-version }}
+
+      # Neovim is installed with each platform's own archive extractor instead
+      # of rhysd/action-setup-vim, which shells out to `unzip`. The
+      # `windows-latest` image 20261207.335.1 (rolled out from 2026-12-08) no
+      # longer ships `unzip`, so both Windows jobs died in "Install Neovim"
+      # with "Unable to locate executable file: unzip" and "Run tests" never
+      # ran. tar (Linux/macOS) and PowerShell's Expand-Archive (Windows) are
+      # always available, so this path has no external dependency at all.
+      - name: Install Neovim (linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          case "${{ runner.arch }}" in
+            ARM64) asset=nvim-linux-arm64.tar.gz ;;
+            *)     asset=nvim-linux-x86_64.tar.gz ;;
+          esac
+          url="https://github.com/neovim/neovim/releases/download/${{ matrix.nvim-version }}/${asset}"
+          dest="$HOME/nvim"
+          curl -fsSL "$url" -o /tmp/nvim.tar.gz
+          rm -rf "$dest"
+          mkdir -p "$dest"
+          tar -xzf /tmp/nvim.tar.gz -C "$dest" --strip-components=1
+          echo "$dest/bin" >> "$GITHUB_PATH"
+          "$dest/bin/nvim" --version | head -n1
+
+      - name: Install Neovim (macos)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          case "${{ runner.arch }}" in
+            ARM64) asset=nvim-macos-arm64.tar.gz ;;
+            *)     asset=nvim-macos-x86_64.tar.gz ;;
+          esac
+          url="https://github.com/neovim/neovim/releases/download/${{ matrix.nvim-version }}/${asset}"
+          dest="$HOME/nvim"
+          curl -fsSL "$url" -o /tmp/nvim.tar.gz
+          rm -rf "$dest"
+          mkdir -p "$dest"
+          tar -xzf /tmp/nvim.tar.gz -C "$dest" --strip-components=1
+          echo "$dest/bin" >> "$GITHUB_PATH"
+          "$dest/bin/nvim" --version | head -n1
+
+      - name: Install Neovim (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ runner.arch }}' -eq 'ARM64') {
+            $asset = 'nvim-win-arm64.zip'
+            $folder = 'nvim-win-arm64'
+          } else {
+            $asset = 'nvim-win64.zip'
+            $folder = 'nvim-win64'
+          }
+          $url = "https://github.com/neovim/neovim/releases/download/${{ matrix.nvim-version }}/$asset"
+          $zip = Join-Path $env:RUNNER_TEMP 'nvim.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'nvim'
+          curl.exe -fsSL $url -o $zip
+          Remove-Item -Recurse -Force $dest -ErrorAction SilentlyContinue
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          $bin = Join-Path $dest "$folder\bin"
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $bin 'nvim.exe') --version | Select-Object -First 1
 
       - name: Install dependencies (ubuntu)
         if: runner.os == 'Linux'
@@ -45,13 +102,12 @@ jobs:
       - name: Install dependencies (windows)
         if: runner.os == 'Windows'
         run: |
-          choco install ripgrep curl
+          choco install ripgrep curl -y
 
       - name: Cache test dependencies
         uses: actions/cache@v4
-        with:
-          path: test/.deps
-          key: test-deps-luaunit-${{ runner.os }}
+        path: test/.deps
+        key: test-deps-luaunit-${{ runner.os }}
 
       - name: Run tests
         run: make test
