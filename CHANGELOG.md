@@ -1,5 +1,39 @@
 # Changelog
 
+## [1.6.1](https://github.com/wsdjeg/job.nvim/compare/v1.6.0...v1.6.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* append partial line instead of overwriting in buffered_data ([d2d0cba](https://github.com/wsdjeg/job.nvim/commit/d2d0cbacbb94b9a845a77e862bbc8f758bc6c042))
+* flush pending stdin writes before closing the pipe ([1c23a41](https://github.com/wsdjeg/job.nvim/commit/1c23a41e3627ab722ac164653715e5178a419060))
+* improved code, normalized all comments and type annotations ([8e46d65](https://github.com/wsdjeg/job.nvim/commit/8e46d652daab550ad2e52b39d88fdba5369d9f1d))
+* improved/corrected annotations, small code corrections ([#12](https://github.com/wsdjeg/job.nvim/issues/12)) ([437fbfd](https://github.com/wsdjeg/job.nvim/commit/437fbfd10e449dbe25156250eec5e1ad5a24c8ec))
+* **makefile:** add `--clean` to avoid configuration conflicts ([b70c05b](https://github.com/wsdjeg/job.nvim/commit/b70c05b00ccbbedfb81bf1aa8c5e8aed4442cf91))
+* skip preview commit ([00038b1](https://github.com/wsdjeg/job.nvim/commit/00038b1da18d520f89a48d399c16d7b14467741e))
+
+
+### Code Refactoring
+
+* reduce duplication, fix memory leak and logic error ([0ba020c](https://github.com/wsdjeg/job.nvim/commit/0ba020c326b6513f2554f8d5f69408561acb46d5))
+
+
+### Documentation
+
+* **readme:** add install instructions for `vim.pack` ([#16](https://github.com/wsdjeg/job.nvim/issues/16)) ([64d20df](https://github.com/wsdjeg/job.nvim/commit/64d20dfc098c2222366a313c873457baa211a495))
+* **readme:** add job.pid() documentation ([761495a](https://github.com/wsdjeg/job.nvim/commit/761495af05a242b00a18b8ae926ee41c18da3645))
+* **readme:** improved install instructions ([4aa2a85](https://github.com/wsdjeg/job.nvim/commit/4aa2a853df235ebc04fbe894fc8024135782b033))
+* rewrite agent guide ([4df7275](https://github.com/wsdjeg/job.nvim/commit/4df727516659a28d195505a4822d8b8b34a7e060))
+* tighten agent instructions with project-specific invariants ([aeb7475](https://github.com/wsdjeg/job.nvim/commit/aeb7475c851b1807a3f29fa8ad7b6aad7c43181e))
+* update README to match picker.nvim style ([edfe5a9](https://github.com/wsdjeg/job.nvim/commit/edfe5a96ce9314869f5cb2998490c3cf5d3e29e4))
+
+
+### Tests
+
+* assert termination invariants instead of Windows-only exit code ([9042cea](https://github.com/wsdjeg/job.nvim/commit/9042cead011d1e96bd886930a225871296503470))
+* drop platform-specific signal assumptions in timeout specs ([3f776c0](https://github.com/wsdjeg/job.nvim/commit/3f776c0503933ff48954a88605139235f5cd4ed5))
+* expand suite from 33 to 127 cases covering full public API ([ac68aaa](https://github.com/wsdjeg/job.nvim/commit/ac68aaa5b4a702df17f6ca89cda2e7b2870f0a60))
+
 ## [1.6.0](https://github.com/wsdjeg/job.nvim/compare/v1.5.0...v1.6.0) (2026-04-05)
 
 
