@@ -11,11 +11,11 @@
 --- @field exit_signal? integer
 --- @field exited boolean
 --- @field pid string|integer
---- @field stderr? uv.uv_pipe_t
+--- @field stderr uv.uv_pipe_t
 --- @field stderr_eof string
---- @field stdin? uv.uv_pipe_t
+--- @field stdin uv.uv_pipe_t
 --- @field stdin_closing? boolean  -- stdin shutdown in progress (flushing writes)
---- @field stdout? uv.uv_pipe_t
+--- @field stdout uv.uv_pipe_t
 --- @field stdout_eof string
 
 --- @class JobOpts
@@ -181,19 +181,19 @@ end
 --- 	-2: if {opts}.cwd is not a directory
 ---
 --- @param cmd string[]|string
---- @param opts JobOpts
+--- @param opts? JobOpts
 --- @return integer job_id
 function M.start(cmd, opts)
   if opts and opts.cwd and vim.fn.isdirectory(opts.cwd) ~= 1 then
     return -2
   end
-  if not vim.list_contains({ 'string', 'table' }, type(cmd)) then
+  if
+      not vim.list_contains({ 'string', 'table' }, type(cmd))
+      or type(cmd) == 'string' and cmd == ''
+  then
     return 0
   end
   opts = opts or {}
-  if type(cmd) == 'string' and cmd == '' then
-    return 0
-  end
 
   local command, argv = '', {} --- @type string, string[]
   if type(cmd) == 'table' and #cmd == 0 then
@@ -231,9 +231,9 @@ function M.start(cmd, opts)
     end
   end
 
-  local stdin = uv.new_pipe()
-  local stdout = uv.new_pipe()
-  local stderr = uv.new_pipe()
+  local stdin = assert(uv.new_pipe(), 'Unable to create stdin pipe')
+  local stdout = assert(uv.new_pipe(), 'Unable to create stdout pipe')
+  local stderr = assert(uv.new_pipe(), 'Unable to create stderr pipe')
 
   --- @diagnostic disable-next-line:missing-fields
   local opt = { --- @type uv.spawn.options
@@ -246,63 +246,42 @@ function M.start(cmd, opts)
   }
   _jobid = _jobid + 1
   local current_id = _jobid
-  local exit_cb
-  -- https://github.com//neovim/neovim/blob/d9353bd44285a9a3abbe97410730fbf9a252aee3/runtime/lua/vim/_system.lua#L275
-  -- #30846: Do not close stdout/stderr here, as they may still have data to
-  -- read. They will be closed in uv.read_start on EOF.
-  if opts.on_exit and vim.is_callable(opts.on_exit) then
-    --- @param code integer
-    --- @param signin integer
-    exit_cb = function(code, signin)
-      if stdin and not stdin:is_closing() then
-        stdin:close()
-      end
-      local job = _jobs['jobid_' .. current_id]
-      if job and job.state then
+
+  local handle, pid = uv.spawn(command, opt, function(code, signin)
+    if not stdin:is_closing() then
+      stdin:close()
+    end
+    local job = _jobs['jobid_' .. current_id] --[[@as JobObj|nil]]
+    if job then
+      if job.state then
         job.state.exited = true
         job.state.exit_code = code
         job.state.exit_signal = signin
       end
-
-      if job and job.handle and not job.handle:is_closing() then
+      if job.handle and not job.handle:is_closing() then
         job.handle:close()
       end
+    end
 
+    -- https://github.com//neovim/neovim/blob/d9353bd44285a9a3abbe97410730fbf9a252aee3/runtime/lua/vim/_system.lua#L275
+    -- #30846: Do not close stdout/stderr here, as they may still have data to
+    -- read. They will be closed in uv.read_start on EOF.
+    if opts.on_exit and vim.is_callable(opts.on_exit) then
       vim.schedule(function()
         opts.on_exit(current_id, code, signin)
       end)
     end
-  else
-    --- @param code integer
-    --- @param signin integer
-    exit_cb = function(code, signin)
-      if stdin and not stdin:is_closing() then
-        stdin:close()
-      end
-      local job = _jobs['jobid_' .. current_id]
-      if job and job.state then
-        job.state.exited = true
-        job.state.exit_code = code
-        job.state.exit_signal = signin
-      end
-
-      if job and job.handle and not job.handle:is_closing() then
-        job.handle:close()
-      end
-    end
-  end
-
-  local handle, pid = uv.spawn(command, opt, exit_cb)
+  end)
 
   -- if handle is nil, we need to close all std channel
   if not handle then
-    if stdin and not stdin:is_closing() then
+    if not stdin:is_closing() then
       stdin:close()
     end
-    if stdout and not stdout:is_closing() then
+    if not stdout:is_closing() then
       stdout:close()
     end
-    if stderr and not stderr:is_closing() then
+    if not stderr:is_closing() then
       stderr:close()
     end
     return -1
@@ -330,47 +309,28 @@ function M.start(cmd, opts)
             if opts.encoding then
               data = vim.fn.iconv(data, opts.encoding, 'utf-8')
             end
-            if nparams == 2 then
-              opts.on_stdout(current_id, { data })
-            else
-              opts.on_stdout(current_id, { data }, 'stdout')
-            end
+            opts.on_stdout(
+              current_id,
+              { data },
+              nparams ~= 2 and 'stdout' or nil
+            )
           end)
-        else
+        elseif not stdout:is_closing() then
           -- EOF
-          if stdout and not stdout:is_closing() then
-            stdout:close()
-          end
+          stdout:close()
         end
       end)
-    else
+    elseif nparams == 2 then
       -- Default: line-buffered mode
-      if nparams == 2 then
-        uv.read_start(stdout, function(_, data)
-          if data then
-            local stdout_data
-            _jobs['jobid_' .. current_id].state.stdout_eof, stdout_data =
+      uv.read_start(stdout, function(_, data)
+        if data then
+          local stdout_data
+          _jobs['jobid_' .. current_id].state.stdout_eof, stdout_data =
               buffered_data(
                 _jobs['jobid_' .. current_id].state.stdout_eof,
                 data
               )
-            if #stdout_data > 0 then
-              vim.schedule(function()
-                if opts.encoding then
-                  stdout_data = vim.tbl_map(function(t)
-                    return vim.fn.iconv(t, opts.encoding, 'utf-8')
-                  end, stdout_data)
-                end
-                opts.on_stdout(current_id, stdout_data)
-              end)
-            end
-            return
-          end
-
-          if _jobs['jobid_' .. current_id].state.stdout_eof ~= '' then
-            local stdout_data =
-              { _jobs['jobid_' .. current_id].state.stdout_eof }
-            _jobs['jobid_' .. current_id].state.stdout_eof = ''
+          if #stdout_data > 0 then
             vim.schedule(function()
               if opts.encoding then
                 stdout_data = vim.tbl_map(function(t)
@@ -380,36 +340,36 @@ function M.start(cmd, opts)
               opts.on_stdout(current_id, stdout_data)
             end)
           end
-          if stdout and not stdout:is_closing() then
-            stdout:close()
-          end
-        end)
-      else
-        uv.read_start(stdout, function(_, data)
-          if data then
-            local stdout_data
-            _jobs['jobid_' .. current_id].state.stdout_eof, stdout_data =
+          return
+        end
+
+        if _jobs['jobid_' .. current_id].state.stdout_eof ~= '' then
+          local stdout_data =
+          { _jobs['jobid_' .. current_id].state.stdout_eof }
+          _jobs['jobid_' .. current_id].state.stdout_eof = ''
+          vim.schedule(function()
+            if opts.encoding then
+              stdout_data = vim.tbl_map(function(t)
+                return vim.fn.iconv(t, opts.encoding, 'utf-8')
+              end, stdout_data)
+            end
+            opts.on_stdout(current_id, stdout_data)
+          end)
+        end
+        if not stdout:is_closing() then
+          stdout:close()
+        end
+      end)
+    else
+      uv.read_start(stdout, function(_, data)
+        if data then
+          local stdout_data
+          _jobs['jobid_' .. current_id].state.stdout_eof, stdout_data =
               buffered_data(
                 _jobs['jobid_' .. current_id].state.stdout_eof,
                 data
               )
-            if #stdout_data > 0 then
-              vim.schedule(function()
-                if opts.encoding then
-                  stdout_data = vim.tbl_map(function(t)
-                    return vim.fn.iconv(t, opts.encoding, 'utf-8')
-                  end, stdout_data)
-                end
-                opts.on_stdout(current_id, stdout_data, 'stdout')
-              end)
-            end
-            return
-          end
-
-          if _jobs['jobid_' .. current_id].state.stdout_eof ~= '' then
-            local stdout_data =
-              { _jobs['jobid_' .. current_id].state.stdout_eof }
-            _jobs['jobid_' .. current_id].state.stdout_eof = ''
+          if #stdout_data > 0 then
             vim.schedule(function()
               if opts.encoding then
                 stdout_data = vim.tbl_map(function(t)
@@ -419,15 +379,30 @@ function M.start(cmd, opts)
               opts.on_stdout(current_id, stdout_data, 'stdout')
             end)
           end
-          if stdout and not stdout:is_closing() then
-            stdout:close()
-          end
-        end)
-      end
+          return
+        end
+
+        if _jobs['jobid_' .. current_id].state.stdout_eof ~= '' then
+          local stdout_data =
+          { _jobs['jobid_' .. current_id].state.stdout_eof }
+          _jobs['jobid_' .. current_id].state.stdout_eof = ''
+          vim.schedule(function()
+            if opts.encoding then
+              stdout_data = vim.tbl_map(function(t)
+                return vim.fn.iconv(t, opts.encoding, 'utf-8')
+              end, stdout_data)
+            end
+            opts.on_stdout(current_id, stdout_data, 'stdout')
+          end)
+        end
+        if not stdout:is_closing() then
+          stdout:close()
+        end
+      end)
     end
   else
     uv.read_start(stdout, function(_, data)
-      if not data and stdout and not stdout:is_closing() then
+      if not (data or stdout:is_closing()) then
         stdout:close()
       end
     end)
@@ -444,45 +419,28 @@ function M.start(cmd, opts)
             if opts.encoding then
               data = vim.fn.iconv(data, opts.encoding, 'utf-8')
             end
-            if nparams == 2 then
-              opts.on_stderr(current_id, { data })
-            else
-              opts.on_stderr(current_id, { data }, 'stderr')
-            end
+            opts.on_stderr(
+              current_id,
+              { data },
+              nparams ~= 2 and 'stderr' or nil
+            )
           end)
-        elseif stderr and not stderr:is_closing() then
+        elseif not stderr:is_closing() then
           -- EOF
           stderr:close()
         end
       end)
-    else
+    elseif nparams == 2 then
       -- Default: line-buffered mode
-      if nparams == 2 then
-        uv.read_start(stderr, function(_, data)
-          if data then
-            local stderr_data
-            _jobs['jobid_' .. current_id].state.stderr_eof, stderr_data =
+      uv.read_start(stderr, function(_, data)
+        if data then
+          local stderr_data
+          _jobs['jobid_' .. current_id].state.stderr_eof, stderr_data =
               buffered_data(
                 _jobs['jobid_' .. current_id].state.stderr_eof,
                 data
               )
-            if #stderr_data > 0 then
-              vim.schedule(function()
-                if opts.encoding then
-                  stderr_data = vim.tbl_map(function(t)
-                    return vim.fn.iconv(t, opts.encoding, 'utf-8')
-                  end, stderr_data)
-                end
-                opts.on_stderr(current_id, stderr_data)
-              end)
-            end
-            return
-          end
-
-          if _jobs['jobid_' .. current_id].state.stderr_eof ~= '' then
-            local stderr_data =
-              { _jobs['jobid_' .. current_id].state.stderr_eof }
-            _jobs['jobid_' .. current_id].state.stderr_eof = ''
+          if #stderr_data > 0 then
             vim.schedule(function()
               if opts.encoding then
                 stderr_data = vim.tbl_map(function(t)
@@ -492,36 +450,36 @@ function M.start(cmd, opts)
               opts.on_stderr(current_id, stderr_data)
             end)
           end
-          if stderr and not stderr:is_closing() then
-            stderr:close()
-          end
-        end)
-      else
-        uv.read_start(stderr, function(_, data)
-          if data then
-            local stderr_data
-            _jobs['jobid_' .. current_id].state.stderr_eof, stderr_data =
+          return
+        end
+
+        if _jobs['jobid_' .. current_id].state.stderr_eof ~= '' then
+          local stderr_data =
+          { _jobs['jobid_' .. current_id].state.stderr_eof }
+          _jobs['jobid_' .. current_id].state.stderr_eof = ''
+          vim.schedule(function()
+            if opts.encoding then
+              stderr_data = vim.tbl_map(function(t)
+                return vim.fn.iconv(t, opts.encoding, 'utf-8')
+              end, stderr_data)
+            end
+            opts.on_stderr(current_id, stderr_data)
+          end)
+        end
+        if not stderr:is_closing() then
+          stderr:close()
+        end
+      end)
+    else
+      uv.read_start(stderr, function(_, data)
+        if data then
+          local stderr_data
+          _jobs['jobid_' .. current_id].state.stderr_eof, stderr_data =
               buffered_data(
                 _jobs['jobid_' .. current_id].state.stderr_eof,
                 data
               )
-            if #stderr_data > 0 then
-              vim.schedule(function()
-                if opts.encoding then
-                  stderr_data = vim.tbl_map(function(t)
-                    return vim.fn.iconv(t, opts.encoding, 'utf-8')
-                  end, stderr_data)
-                end
-                opts.on_stderr(current_id, stderr_data, 'stderr')
-              end)
-            end
-            return
-          end
-
-          if _jobs['jobid_' .. current_id].state.stderr_eof ~= '' then
-            local stderr_data =
-              { _jobs['jobid_' .. current_id].state.stderr_eof }
-            _jobs['jobid_' .. current_id].state.stderr_eof = ''
+          if #stderr_data > 0 then
             vim.schedule(function()
               if opts.encoding then
                 stderr_data = vim.tbl_map(function(t)
@@ -531,29 +489,42 @@ function M.start(cmd, opts)
               opts.on_stderr(current_id, stderr_data, 'stderr')
             end)
           end
-          if stderr and not stderr:is_closing() then
-            stderr:close()
-          end
-        end)
-      end
+          return
+        end
+
+        if _jobs['jobid_' .. current_id].state.stderr_eof ~= '' then
+          local stderr_data =
+          { _jobs['jobid_' .. current_id].state.stderr_eof }
+          _jobs['jobid_' .. current_id].state.stderr_eof = ''
+          vim.schedule(function()
+            if opts.encoding then
+              stderr_data = vim.tbl_map(function(t)
+                return vim.fn.iconv(t, opts.encoding, 'utf-8')
+              end, stderr_data)
+            end
+            opts.on_stderr(current_id, stderr_data, 'stderr')
+          end)
+        end
+        if not stderr:is_closing() then
+          stderr:close()
+        end
+      end)
     end
   else
     uv.read_start(stderr, function(_, data)
-      if not data and stderr and not stderr:is_closing() then
+      if not (data or stderr:is_closing()) then
         stderr:close()
       end
     end)
   end
 
   if opts.timeout then
-    local timer = uv.new_timer()
-    if timer then
-      timer:start(opts.timeout, 0, function()
-        timer:stop()
-        timer:close()
-        M.stop(current_id, 15)
-      end)
-    end
+    local timer = assert(uv.new_timer(), 'Unable to create timer for timeout')
+    timer:start(opts.timeout, 0, function()
+      timer:stop()
+      timer:close()
+      M.stop(current_id, 15)
+    end)
   end
 
   return current_id
@@ -675,7 +646,7 @@ end
 --- @return boolean running
 function M.is_running(id)
   local job = _jobs['jobid_' .. id]
-  return job ~= nil and not job.state.exited
+  return not (job == nil or job.state.exited)
 end
 
 --- Waits for Job and it's on_exit handler to complete.
@@ -715,15 +686,8 @@ function M.wait(id, timeout)
     return job.state.exited
   end)
 
-  if not reason then
-    return job.state.exit_code
-  end
-
-  -- interrupted (CTRL-C)
-  if reason == -2 then
-    return -2
-  end
-  return -1
+  -- -2: interrupted (CTRL-C)
+  return reason and (reason == -2 and reason or -1) or job.state.exit_code
 end
 
 --- @param id integer
@@ -736,4 +700,3 @@ end
 
 return M
 -- vim: set ts=2 sts=2 sw=2 et ai si sta:
-
