@@ -1,11 +1,16 @@
 -- test/stop_spec.lua
 -- Process control: job.stop(), job.is_running() and job.pid().
 --
--- Assertions about exit *signals* are deliberately limited to SIGTERM (15),
--- whose term_signal is reported as 15 by libuv on both POSIX and Windows.
--- The exact exit code of a killed child is platform dependent (Windows
--- reports 1, POSIX reports 0 with term_signal set), so tests assert only
--- that the job actually finished instead of pinning a specific number.
+-- Platform note: children are Neovim processes, and Neovim installs a SIGTERM
+-- watcher in signal_init() at startup. On POSIX a delivered SIGTERM is caught
+-- and turned into a graceful exit (exit code 1, term_signal 0), while Windows
+-- has no POSIX signals: libuv calls TerminateProcess and reports term_signal
+-- 15. Neither the exit code nor the signal number is portable, so the specs
+-- assert only that the job really finished instead of pinning a number.
+--
+-- Children that must react to a signal use h.wait_cmd(), not vim.uv.sleep():
+-- a blocking sleep parks the event loop, so a signal sitting in libuv's signal
+-- self-pipe is only dispatched after the sleep is already over.
 
 local lu = require('luaunit')
 local job = require('job')
@@ -16,9 +21,7 @@ local h = require('helpers')
 --- @param opts JobOpts|nil
 --- @return integer id
 local function start_sleeping(ms, opts)
-  local id = job.start(h.cmd({
-    ('vim.uv.sleep(%d)'):format(ms),
-  }), opts)
+  local id = job.start(h.wait_cmd(ms), opts)
   lu.assertTrue(id > 0, 'failed to start sleeping child')
   return id
 end
@@ -106,11 +109,11 @@ function TestJobStopControl:tearDown()
 end
 
 function TestJobStopControl:test_sigterm_ends_a_running_job()
-  local signal, calls = nil, 0
+  local code, signal, calls = nil, nil, 0
   local id = start_sleeping(5000, {
-    on_exit = function(_, _, sig)
+    on_exit = function(_, c, sig)
       calls = calls + 1
-      signal = sig
+      code, signal = c, sig
     end,
   })
 
@@ -123,8 +126,16 @@ function TestJobStopControl:test_sigterm_ends_a_running_job()
   h.drain(80)
 
   lu.assertEquals(calls, 1, 'on_exit must fire exactly once')
-  lu.assertEquals(signal, 15, 'SIGTERM should be reported as signal 15')
   lu.assertFalse(job.is_running(id))
+  lu.assertNotNil(code, 'on_exit must report the exit code')
+  -- Clean exit is code 0 with no signal; a SIGTERM-ed child must differ.
+  lu.assertTrue(
+    code ~= 0 or signal ~= 0,
+    ('SIGTERM must not look like a clean exit, got code=%s signal=%s'):format(
+      code,
+      signal
+    )
+  )
 end
 
 function TestJobStopControl:test_sigkill_ends_a_running_job()

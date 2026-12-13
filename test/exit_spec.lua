@@ -1,11 +1,18 @@
 -- test/exit_spec.lua
 -- on_exit semantics and the `timeout` option.
 --
--- Platform note: the `timeout` implementation calls job.stop(id, 15) (SIGTERM).
--- libuv reports term_signal = 15 on POSIX, but on Windows a terminated process
--- is reported with exit code 1 and term_signal 15 as well. So tests assert
--- that the job was terminated (signal 15 + not running), and never pin the
--- exit-code of a killed child.
+-- Platform note: the `timeout` option is implemented as job.stop(id, 15)
+-- (SIGTERM). The exit status of a terminated child is NOT portable:
+--   * POSIX: the child is a Neovim process, and Neovim installs a SIGTERM
+--     watcher in signal_init() at startup. The signal is therefore caught and
+--     turned into a graceful exit: exit code 1, term_signal 0.
+--   * Windows: there are no POSIX signals, so libuv calls TerminateProcess and
+--     reports the requested signal number instead: term_signal 15.
+--
+-- Both the exit code and the signal number are thus platform dependent, so the
+-- specs assert the observable contract of the feature instead: the child must
+-- be stopped before it can finish its own wait, it must not exit cleanly, and
+-- on_exit must fire exactly once.
 
 local lu = require('luaunit')
 local job = require('job')
@@ -116,19 +123,22 @@ function TestJobTimeout:tearDown()
   h.cleanup()
 end
 
---- Start a child that would sleep for {sleep_ms}, with timeout {timeout_ms}.
+--- Start a child that waits {sleep_ms} with the loop running, with timeout
+--- {timeout_ms}. The loop must keep running so the child can act on the
+--- SIGTERM it receives; a sleeping (blocking) child would only handle it once
+--- the sleep is over.
+---
 --- @param sleep_ms integer
 --- @param timeout_ms integer
---- @return integer id, table info { exit_code, exit_signal, elapsed }
+--- @return integer id, table info { calls, exit_code, exit_signal, elapsed }
 local function start_with_timeout(sleep_ms, timeout_ms)
-  local info = { exit_code = nil, exit_signal = nil }
+  local info = { calls = 0, exit_code = nil, exit_signal = nil }
   local t0 = (vim.uv or vim.loop).hrtime()
 
-  local id = job.start(h.cmd({
-    ('vim.uv.sleep(%d)'):format(sleep_ms),
-  }), {
+  local id = job.start(h.wait_cmd(sleep_ms), {
     timeout = timeout_ms,
     on_exit = function(_, code, sig)
+      info.calls = info.calls + 1
       info.exit_code, info.exit_signal = code, sig
     end,
   })
@@ -143,10 +153,6 @@ end
 function TestJobTimeout:test_kills_long_running_job()
   local id, info = start_with_timeout(5000, 300)
 
-  -- The exit *code* of a terminated child is platform dependent: libuv reports
-  -- 0 with term_signal set on POSIX, and 1 on Windows. Assert that the job was
-  -- killed (finished without timing out, SIGTERM reported, far below the 5s
-  -- sleep) instead of pinning the numeric exit code.
   local status = job.wait(id, 15000)
   lu.assertNotEquals(status, -1, 'job should not have timed out waiting')
   lu.assertNotEquals(status, -3, 'job id should have been valid')
@@ -156,11 +162,19 @@ function TestJobTimeout:test_kills_long_running_job()
   end)
   h.drain(100)
 
-  lu.assertEquals(info.exit_signal, 15, 'timeout must send SIGTERM')
   lu.assertFalse(job.is_running(id))
+  lu.assertEquals(info.calls, 1, 'on_exit must fire exactly once')
   lu.assertTrue(
     info.elapsed() < 4000,
     ('timeout should fire early, took %.0fms'):format(info.elapsed())
+  )
+  lu.assertNotNil(info.exit_code, 'on_exit must report the exit code')
+  lu.assertTrue(
+    info.exit_code ~= 0 or info.exit_signal ~= 0,
+    ('timeout must prevent a clean exit, got code=%s signal=%s'):format(
+      info.exit_code,
+      info.exit_signal
+    )
   )
 end
 
@@ -179,7 +193,7 @@ end
 
 function TestJobTimeout:test_absent_timeout_does_not_kill_job()
   local exited = false
-  local id = job.start(h.cmd({ 'vim.uv.sleep(600)' }), {
+  local id = job.start(h.wait_cmd(600), {
     on_exit = function(_, _, _)
       exited = true
     end,

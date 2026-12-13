@@ -41,6 +41,21 @@ function M.cmd(lines)
   }
 end
 
+--- Command table for a child Neovim that stays alive for {ms} milliseconds
+--- while keeping its event loop running.
+---
+--- Use this instead of a `vim.uv.sleep()` child whenever the child is expected
+--- to receive a signal: `vim.uv.sleep()` blocks the loop, so a signal written
+--- into libuv's signal self-pipe is only dispatched after the sleep returns.
+--- `vim.wait()` pumps the loop, so Neovim's own signal watcher runs promptly
+--- (and a child with the default disposition dies immediately anyway).
+---
+--- @param ms integer
+--- @return string[] cmd
+function M.wait_cmd(ms)
+  return M.cmd({ ('vim.wait(%d, function() return false end)'):format(ms) })
+end
+
 --- Delete every temp script created through M.script().
 ---
 --- @return nil
