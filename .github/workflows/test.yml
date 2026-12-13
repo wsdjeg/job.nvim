@@ -102,12 +102,13 @@ jobs:
       - name: Install dependencies (windows)
         if: runner.os == 'Windows'
         run: |
-          choco install ripgrep curl -y
+          choco install ripgrep curl
 
       - name: Cache test dependencies
         uses: actions/cache@v4
-        path: test/.deps
-        key: test-deps-luaunit-${{ runner.os }}
+        with:
+          path: test/.deps
+          key: test-deps-luaunit-${{ runner.os }}
 
       - name: Run tests
         run: make test
