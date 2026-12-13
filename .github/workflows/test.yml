@@ -102,7 +102,7 @@ jobs:
       - name: Install dependencies (windows)
         if: runner.os == 'Windows'
         run: |
-          choco install ripgrep curl
+          choco install ripgrep curl -y
 
       - name: Cache test dependencies
         uses: actions/cache@v4
