@@ -91,6 +91,16 @@ require('plug').add({
 
 </details>
 <details>
+<summary><b>Using <a href="https://neovim.io/doc/user/pack/#_plugin-manager"><code>vim.pack</code></a></b></summary>
+
+```lua
+vim.pack.add({
+    'https://github.com/wsdjeg/job.nvim'
+})
+```
+
+</details>
+<details>
 <summary><b>Using <a href="https://github.com/lewis6991/pckr.nvim">pckr.nvim</a></b></summary>
 
 ```lua
