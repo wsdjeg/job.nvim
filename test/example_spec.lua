@@ -3,6 +3,19 @@
 
 local lu = require('luaunit')
 local job = require('job')
+local h = require('helpers')
+
+--- Command table for a child that echoes every stdin line back to stdout and
+--- exits at EOF, i.e. `cat`. Using a child Neovim instead keeps these specs
+--- identical on Linux, macOS and Windows: `cat` does not exist on Windows and
+--- its name/semantics differ between cmd.exe, PowerShell and POSIX shells.
+---
+--- @return string[] cmd
+local function echo_child()
+  return h.cmd({
+    'for l in io.lines() do io.write(l .. string.char(10)) end',
+  })
+end
 
 TestJobStart = {}
 
@@ -61,9 +74,13 @@ end
 
 TestJobSend = {}
 
+function TestJobSend:tearDown()
+  h.cleanup()
+end
+
 function TestJobSend:test_send_and_receive()
   local received = {}
-  local id = job.start({ 'cat' }, {
+  local id = job.start(echo_child(), {
     on_stdout = function(_, data)
       for _, line in ipairs(data) do
         table.insert(received, line)
@@ -80,6 +97,14 @@ function TestJobSend:test_send_and_receive()
   -- Wait for job to complete
   local exit_code = job.wait(id, 5000)
   lu.assertEquals(exit_code, 0)
+
+  -- job.wait() only guarantees that the process exited: output is handed to the
+  -- callback through vim.schedule(), which can run *after* wait() returns (on
+  -- macOS/kqueue the process exit is observed before the pipe read). So wait
+  -- for the data instead of assuming the callback already ran.
+  h.wait_for(function()
+    return #received > 0
+  end)
   lu.assertEquals(received[1], 'hello')
 end
 
@@ -168,9 +193,13 @@ end
 
 TestJobChanclose = {}
 
+function TestJobChanclose:tearDown()
+  h.cleanup()
+end
+
 function TestJobChanclose:test_close_stdin()
   local received = {}
-  local id = job.start({ 'cat' }, {
+  local id = job.start(echo_child(), {
     on_stdout = function(_, data)
       for _, line in ipairs(data) do
         table.insert(received, line)
@@ -186,6 +215,14 @@ function TestJobChanclose:test_close_stdin()
 
   local exit_code = job.wait(id, 5000)
   lu.assertEquals(exit_code, 0)
+
+  -- Closing stdin must reach the child as EOF (so it exits 0) without losing
+  -- the data still queued in the pipe. The echoed line arrives through
+  -- vim.schedule(), which may be dispatched after wait() returns, so wait for
+  -- it rather than reading the table immediately.
+  h.wait_for(function()
+    return #received > 0
+  end)
   lu.assertEquals(received[1], 'test data')
 end
 
